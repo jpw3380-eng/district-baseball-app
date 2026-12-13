@@ -1,5 +1,6 @@
+
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
@@ -11,6 +12,9 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  View,
+  useWindowDimensions,
+  AppState,
 } from 'react-native';
 
 const ANNOUNCEMENTS_URL =
@@ -18,6 +22,9 @@ const ANNOUNCEMENTS_URL =
 
 const UPCOMING_URL =
   'https://docs.google.com/spreadsheets/d/e/2PACX-1vTldb_YdOdt9VxKl96n2qS9N0xnFPF8VwBYPUrsGGnNituw1xtYQ4SbSsGPFkmmvFsUHuhkK5LdD5XT/pub?gid=154225636&single=true&output=csv';
+
+const BANNERS_URL =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTldb_YdOdt9VxKl96n2qS9N0xnFPF8VwBYPUrsGGnNituw1xtYQ4SbSsGPFkmmvFsUHuhkK5LdD5XT/pub?gid=1343224055&single=true&output=csv';
 
 const PUSH_TOKEN_URL =
   'https://script.google.com/macros/s/AKfycbyh3Fym0_8NNEwxofPuMno_gFqvEBFQ_GySTqwWK8A5GJlppdBjpwPWwGNtW56iGWg1/exec';
@@ -28,6 +35,84 @@ type UpcomingItem = {
   route: string;
   showOnHome: boolean;
 };
+
+type BannerItem = {
+  title: string;
+  imageUrl: string;
+  linkUrl: string;
+  expirationDate: string;
+};
+
+function parseCSV(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+
+  for (let i = 0; i < csv.length; i++) {
+    const char = csv[i];
+
+    if (char === '"') {
+      if (quoted && csv[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (char === ',' && !quoted) {
+      row.push(field.trim());
+      field = '';
+    } else if (char === '\n' && !quoted) {
+      row.push(field.trim());
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (char !== '\r') {
+      field += char;
+    }
+  }
+
+  if (field.length || row.length) {
+    row.push(field.trim());
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function isBannerCurrent(expirationDate: string) {
+  if (!expirationDate) return true;
+
+  let normalized = expirationDate.trim();
+
+  const usDate = normalized.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
+  );
+
+  if (usDate) {
+    normalized =
+      `${usDate[3]}-${usDate[1].padStart(2, '0')}-${usDate[2].padStart(2, '0')}`;
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
+    return false;
+  }
+
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+
+  const year = parts.find((p) => p.type === 'year')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  const day = parts.find((p) => p.type === 'day')?.value;
+
+  const today = `${year}-${month}-${day}`;
+
+  return today <= normalized;
+}
 
 async function savePushTokenToSheet(token: string) {
   try {
@@ -95,10 +180,19 @@ async function registerForPushNotificationsAsync() {
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
 
   const [announcements, setAnnouncements] = useState<string[]>([]);
   const [upcomingItems, setUpcomingItems] = useState<UpcomingItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+
+  const [banners, setBanners] = useState<BannerItem[]>([]);
+  const [activeBanner, setActiveBanner] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+
+  const bannerScrollRef = useRef<ScrollView>(null);
+  const bannerWidth = Math.min(Math.max(width - 40, 1), 650);
+  const bannerHeight = bannerWidth * 0.85;
 
   const loadAnnouncements = async () => {
     try {
@@ -143,20 +237,130 @@ export default function HomeScreen() {
     }
   };
 
+  const loadBanners = async () => {
+    try {
+      const response = await fetch(`${BANNERS_URL}&t=${Date.now()}`);
+
+      if (!response.ok) {
+        throw new Error('Unable to load banners');
+      }
+
+      const csvText = await response.text();
+      const rows = parseCSV(csvText).slice(1);
+
+      const parsed = rows
+        .filter((row) => {
+          const active = (row[0] || '').toLowerCase();
+          return active === 'true' || active === 'yes';
+        })
+        .map((row) => ({
+          title: row[1] || '',
+          imageUrl: row[2] || '',
+          linkUrl: row[3] || '',
+          expirationDate: row[4] || '',
+        }))
+        .filter(
+          (banner) =>
+            banner.imageUrl.startsWith('https://') &&
+            isBannerCurrent(banner.expirationDate)
+        );
+
+      setBanners((previous) =>
+        JSON.stringify(previous) === JSON.stringify(parsed)
+          ? previous
+          : parsed
+      );
+    } catch (error) {
+      console.log('Banners load error:', error);
+
+      setBanners((previous) =>
+        previous.filter((banner) =>
+          isBannerCurrent(banner.expirationDate)
+        )
+      );
+    }
+  };
+
   const loadHomeData = async () => {
-    await Promise.all([loadAnnouncements(), loadUpcoming()]);
+    await Promise.all([
+      loadAnnouncements(),
+      loadUpcoming(),
+      loadBanners(),
+    ]);
   };
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadHomeData();
-    setRefreshing(false);
+
+    try {
+      await loadHomeData();
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   useEffect(() => {
     loadHomeData();
-    registerForPushNotificationsAsync();
+
+    registerForPushNotificationsAsync().catch((error) =>
+      console.log('Push notification registration error:', error)
+    );
+
+    const subscription = AppState.addEventListener(
+      'change',
+      (state) => {
+        if (state === 'active') {
+          loadBanners();
+        }
+      }
+    );
+
+    const refreshTimer = setInterval(() => {
+      loadBanners();
+    }, 60000);
+
+    return () => {
+      subscription.remove();
+      clearInterval(refreshTimer);
+    };
   }, []);
+
+  useEffect(() => {
+    setActiveBanner(0);
+    setIsSwiping(false);
+
+    bannerScrollRef.current?.scrollTo({
+      x: 0,
+      animated: false,
+    });
+  }, [banners, bannerWidth]);
+
+  useEffect(() => {
+    if (banners.length <= 1 || isSwiping) return;
+
+    const timer = setTimeout(() => {
+      const nextBanner = (activeBanner + 1) % banners.length;
+
+      bannerScrollRef.current?.scrollTo({
+        x: nextBanner * bannerWidth,
+        animated: true,
+      });
+
+      setActiveBanner(nextBanner);
+    }, 5000);
+
+    return () => clearTimeout(timer);
+  }, [activeBanner, banners.length, bannerWidth, isSwiping]);
+
+  const openBannerLink = async (url: string) => {
+    if (!url.startsWith('https://')) return;
+
+    try {
+      await Linking.openURL(url);
+    } catch (error) {
+      console.log('Banner link error:', error);
+    }
+  };
 
   return (
     <ScrollView
@@ -185,6 +389,92 @@ export default function HomeScreen() {
       >
         <Text style={styles.websiteButtonText}>🌐 Visit District 30 Website</Text>
       </TouchableOpacity>
+
+      {banners.length > 0 && (
+        <View
+          style={[
+            styles.bannerSection,
+            { width: bannerWidth },
+          ]}
+        >
+          <ScrollView
+            ref={bannerScrollRef}
+            horizontal
+            pagingEnabled
+            showsHorizontalScrollIndicator={false}
+            scrollEnabled={banners.length > 1}
+            onScrollBeginDrag={() => setIsSwiping(true)}
+            onScrollEndDrag={() => setIsSwiping(false)}
+            onMomentumScrollBegin={() => setIsSwiping(true)}
+            onMomentumScrollEnd={(event) => {
+              const index = Math.round(
+                event.nativeEvent.contentOffset.x / bannerWidth
+              );
+
+              setActiveBanner(
+                Math.max(0, Math.min(index, banners.length - 1))
+              );
+
+              setIsSwiping(false);
+            }}
+            style={{ width: bannerWidth }}
+          >
+            {banners.map((banner, index) => (
+              <TouchableOpacity
+                key={`${banner.imageUrl}-${index}`}
+                activeOpacity={0.9}
+                accessibilityRole="button"
+                accessibilityLabel={`${banner.title}. Tap to register`}
+                onPress={() => openBannerLink(banner.linkUrl)}
+                style={{ width: bannerWidth }}
+              >
+                <Image
+                  source={{ uri: banner.imageUrl }}
+                  style={[
+                    styles.bannerImage,
+                    {
+                      width: bannerWidth,
+                      height: bannerHeight,
+                    },
+                  ]}
+                  resizeMode="contain"
+                />
+
+                <View style={styles.bannerLinkButton}>
+                  <Text style={styles.bannerLinkText}>
+                    TAP HERE TO REGISTER ›
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          {banners.length > 1 && (
+            <View style={styles.bannerDots}>
+              {banners.map((banner, index) => (
+                <TouchableOpacity
+                  key={`dot-${index}`}
+                  accessibilityLabel={`Show ${banner.title}`}
+                  hitSlop={8}
+                  onPress={() => {
+                    setActiveBanner(index);
+
+                    bannerScrollRef.current?.scrollTo({
+                      x: index * bannerWidth,
+                      animated: true,
+                    });
+                  }}
+                  style={[
+                    styles.bannerDot,
+                    index === activeBanner &&
+                      styles.bannerDotActive,
+                  ]}
+                />
+              ))}
+            </View>
+          )}
+        </View>
+      )}
 
       <ScrollView style={styles.card}>
         <Text style={styles.cardTitle}>📣 Announcements</Text>
@@ -259,6 +549,44 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontWeight: 'bold',
     fontSize: 16,
+  },
+  bannerSection: {
+    alignSelf: 'center',
+    backgroundColor: '#111827',
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginBottom: 20,
+  },
+  bannerImage: {
+    backgroundColor: '#000000',
+  },
+  bannerLinkButton: {
+    backgroundColor: '#0a2a66',
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  bannerLinkText: {
+    color: '#ffffff',
+    fontWeight: 'bold',
+    fontSize: 15,
+    letterSpacing: 0.5,
+  },
+  bannerDots: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 12,
+  },
+  bannerDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#6b7280',
+    marginHorizontal: 5,
+  },
+  bannerDotActive: {
+    width: 20,
+    backgroundColor: '#ffffff',
   },
   card: {
     backgroundColor: '#111827',
