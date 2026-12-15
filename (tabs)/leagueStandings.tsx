@@ -1,29 +1,47 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 
-const VILLA_PARK_SCHEDULE_URL =
-  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTldb_YdOdt9VxKl96n2qS9N0xnFPF8VwBYPUrsGGnNituw1xtYQ4SbSsGPFkmmvFsUHuhkK5LdD5XT/pub?output=csv';
+const GOOGLE_SHEET_BASE =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTaPH-bLYPTAjNOpGgOdwmE8jqvJNr_6BXmu21Jb_Dua5-hyoq_y98wk9DMxW4skLuQMiqFWSMivg4G/pub';
 
-const VPLL_TEAMS = [
-  'Blue Jays',
-  'Cardinals',
-  "A's",
-  'Pirates',
-  'Cubs',
-  'Mariners',
-  'Dodgers',
-  'Nationals',
-  'Tigers',
-  'Angels',
-  'Rockies',
-  'Padres',
-  'Braves',
-  'Marlins',
-  'Orioles',
-  'Diamondbacks',
-  'Royals',
-];
+const LEAGUE_SCHEDULE_URLS: Record<string, string> = {
+  'Anaheim Hills Little League':
+    `${GOOGLE_SHEET_BASE}?gid=0&single=true&output=csv`,
+
+  'Memorial Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1400971475&single=true&output=csv`,
+
+  'North East Santa Ana Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1664904684&single=true&output=csv`,
+
+  'North Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=573023989&single=true&output=csv`,
+
+  'Orange Little League':
+    `${GOOGLE_SHEET_BASE}?gid=384023617&single=true&output=csv`,
+
+  'Santiago Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1488190812&single=true&output=csv`,
+
+  'South Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1759850451&single=true&output=csv`,
+
+  'Tustin Eastern Little League':
+    `${GOOGLE_SHEET_BASE}?gid=805479841&single=true&output=csv`,
+
+  'Tustin Western Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1468114629&single=true&output=csv`,
+
+  'Villa Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=813982111&single=true&output=csv`,
+};
 
 type Game = {
   division: string;
@@ -48,52 +66,107 @@ export default function LeagueStandingsScreen() {
   const { name } = useLocalSearchParams<{ name: string }>();
   const router = useRouter();
 
-  const [standings, setStandings] = useState<Record<string, Standing[]>>({});
+  const [standings, setStandings] = useState<
+    Record<string, Standing[]>
+  >({});
+
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const loadStandings = async () => {
-      try {
-        const response = await fetch(VILLA_PARK_SCHEDULE_URL);
-        const csvText = await response.text();
+      setLoading(true);
+      setStandings({});
 
+      const scheduleUrl = name
+        ? LEAGUE_SCHEDULE_URLS[name]
+        : undefined;
+
+      if (!scheduleUrl) {
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const response = await fetch(scheduleUrl);
+
+        if (!response.ok) {
+          throw new Error(
+            `Standings request failed: ${response.status}`
+          );
+        }
+
+        const csvText = await response.text();
         const rows = csvText.trim().split('\n').slice(1);
+
+        const clean = (value?: string) =>
+          value?.trim().replace(/^"|"$/g, '') || '';
 
         const games: Game[] = rows.map((row) => {
           const columns = row.split(',');
 
           return {
-            division: columns[2]?.trim() || '',
-            away: columns[3]?.trim() || '',
-            home: columns[4]?.trim() || '',
-            awayScore: columns[6]?.trim() || '',
-            homeScore: columns[7]?.trim() || '',
-            status: columns[8]?.trim() || '',
-            gameType: columns[9]?.trim() || '',
+            division: clean(columns[2]),
+            away: clean(columns[4]),
+            home: clean(columns[3]),
+            awayScore: clean(columns[6]),
+            homeScore: clean(columns[7]),
+            status: clean(columns[8]),
+            gameType: clean(columns[9]),
           };
         });
 
         const finalGames = games.filter(
           (game) =>
-            game.status === 'Final' &&
-            game.gameType === 'Regular Season' &&
+            game.division &&
+            game.status.toLowerCase() === 'final' &&
+            game.gameType.toLowerCase() === 'regular season' &&
             game.away &&
             game.home &&
+            game.away !== game.home &&
             game.awayScore !== '' &&
-            game.homeScore !== ''
+            game.homeScore !== '' &&
+            Number.isInteger(Number(game.awayScore)) &&
+            Number.isInteger(Number(game.homeScore)) &&
+            Number(game.awayScore) >= 0 &&
+            Number(game.homeScore) >= 0
         );
 
-        const standingsByDivision: Record<string, Record<string, Standing>> = {};
+        const standingsByDivision: Record<
+          string,
+          Record<string, Standing>
+        > = {};
+
+        const isValidTeam = (team: string) => {
+          if (!team || team.startsWith('#')) {
+            return false;
+          }
+
+          if (
+            name === 'Villa Park Little League' &&
+            (
+              team.startsWith('AH') ||
+              team.startsWith('NS')
+            )
+          ) {
+            return false;
+          }
+
+          return true;
+        };
 
         finalGames.forEach((game) => {
           const division = game.division;
           const awayScore = Number(game.awayScore);
           const homeScore = Number(game.homeScore);
 
-          const awayIsVPLL = VPLL_TEAMS.includes(game.away);
-          const homeIsVPLL = VPLL_TEAMS.includes(game.home);
-
-          if (!awayIsVPLL && !homeIsVPLL) return;
+          // Exclude known interleague opponents
+          // and playoff placeholder teams.
+          if (
+            !isValidTeam(game.away) ||
+            !isValidTeam(game.home)
+          ) {
+            return;
+          }
 
           if (!standingsByDivision[division]) {
             standingsByDivision[division] = {};
@@ -112,50 +185,70 @@ export default function LeagueStandingsScreen() {
             }
           };
 
-          if (awayIsVPLL) addTeamIfNeeded(game.away);
-          if (homeIsVPLL) addTeamIfNeeded(game.home);
+          addTeamIfNeeded(game.away);
+          addTeamIfNeeded(game.home);
 
-          if (awayIsVPLL) {
-            standingsByDivision[division][game.away].runsFor += awayScore;
-            standingsByDivision[division][game.away].runsAgainst += homeScore;
-          }
+          const awayTeam =
+            standingsByDivision[division][game.away];
 
-          if (homeIsVPLL) {
-            standingsByDivision[division][game.home].runsFor += homeScore;
-            standingsByDivision[division][game.home].runsAgainst += awayScore;
-          }
+          const homeTeam =
+            standingsByDivision[division][game.home];
+
+          awayTeam.runsFor += awayScore;
+          awayTeam.runsAgainst += homeScore;
+
+          homeTeam.runsFor += homeScore;
+          homeTeam.runsAgainst += awayScore;
 
           if (awayScore > homeScore) {
-            if (awayIsVPLL) standingsByDivision[division][game.away].wins += 1;
-            if (homeIsVPLL) standingsByDivision[division][game.home].losses += 1;
+            awayTeam.wins += 1;
+            homeTeam.losses += 1;
           } else if (homeScore > awayScore) {
-            if (homeIsVPLL) standingsByDivision[division][game.home].wins += 1;
-            if (awayIsVPLL) standingsByDivision[division][game.away].losses += 1;
+            homeTeam.wins += 1;
+            awayTeam.losses += 1;
           } else {
-            if (awayIsVPLL) standingsByDivision[division][game.away].ties += 1;
-            if (homeIsVPLL) standingsByDivision[division][game.home].ties += 1;
+            awayTeam.ties += 1;
+            homeTeam.ties += 1;
           }
         });
 
         const sortedStandings: Record<string, Standing[]> = {};
 
         Object.keys(standingsByDivision).forEach((division) => {
-          sortedStandings[division] = Object.values(standingsByDivision[division]).sort(
-            (a, b) => {
-              const gamesA = a.wins + a.losses + a.ties;
-              const gamesB = b.wins + b.losses + b.ties;
+          sortedStandings[division] = Object.values(
+            standingsByDivision[division]
+          ).sort((a, b) => {
+            const gamesA =
+              a.wins + a.losses + a.ties;
 
-              const winPctA = gamesA === 0 ? 0 : (a.wins + a.ties * 0.5) / gamesA;
-              const winPctB = gamesB === 0 ? 0 : (b.wins + b.ties * 0.5) / gamesB;
+            const gamesB =
+              b.wins + b.losses + b.ties;
 
-              if (winPctB !== winPctA) return winPctB - winPctA;
+            const winPctA =
+              gamesA === 0
+                ? 0
+                : (a.wins + a.ties * 0.5) / gamesA;
 
-              const diffA = a.runsFor - a.runsAgainst;
-              const diffB = b.runsFor - b.runsAgainst;
+            const winPctB =
+              gamesB === 0
+                ? 0
+                : (b.wins + b.ties * 0.5) / gamesB;
 
+            if (winPctB !== winPctA) {
+              return winPctB - winPctA;
+            }
+
+            const diffA = a.runsFor - a.runsAgainst;
+            const diffB = b.runsFor - b.runsAgainst;
+
+            if (diffB !== diffA) {
               return diffB - diffA;
             }
-          );
+
+            return a.team.localeCompare(b.team, undefined, {
+              numeric: true,
+            });
+          });
         });
 
         setStandings(sortedStandings);
@@ -166,11 +259,7 @@ export default function LeagueStandingsScreen() {
       }
     };
 
-    if (name === 'Villa Park Little League') {
-      loadStandings();
-    } else {
-      setLoading(false);
-    }
+    loadStandings();
   }, [name]);
 
   return (
@@ -186,7 +275,9 @@ export default function LeagueStandingsScreen() {
         <Text style={styles.backButton}>← Back</Text>
       </TouchableOpacity>
 
-      <Text style={styles.title}>{name} Standings</Text>
+      <Text style={styles.title}>
+        {name} Standings
+      </Text>
 
       {loading ? (
         <View style={styles.card}>
@@ -195,15 +286,21 @@ export default function LeagueStandingsScreen() {
       ) : Object.keys(standings).length > 0 ? (
         Object.keys(standings).map((division) => (
           <View key={division}>
-            <Text style={styles.divisionTitle}>{division}</Text>
+            <Text style={styles.divisionTitle}>
+              {division}
+            </Text>
 
             {standings[division].map((team) => {
-              const diff = team.runsFor - team.runsAgainst;
+              const diff =
+                team.runsFor - team.runsAgainst;
 
               return (
                 <View key={team.team} style={styles.row}>
                   <View>
-                    <Text style={styles.team}>{team.team}</Text>
+                    <Text style={styles.team}>
+                      {team.team}
+                    </Text>
+
                     <Text style={styles.sub}>
                       RF: {team.runsFor} | RA: {team.runsAgainst} | DIFF: {diff}
                     </Text>

@@ -1,9 +1,47 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 
-const VILLA_PARK_SCHEDULE_URL =
-  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTldb_YdOdt9VxKl96n2qS9N0xnFPF8VwBYPUrsGGnNituw1xtYQ4SbSsGPFkmmvFsUHuhkK5LdD5XT/pub?output=csv';
+const GOOGLE_SHEET_BASE =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTaPH-bLYPTAjNOpGgOdwmE8jqvJNr_6BXmu21Jb_Dua5-hyoq_y98wk9DMxW4skLuQMiqFWSMivg4G/pub';
+
+const LEAGUE_SCHEDULE_URLS: Record<string, string> = {
+  'Anaheim Hills Little League':
+    `${GOOGLE_SHEET_BASE}?gid=0&single=true&output=csv`,
+
+  'Memorial Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1400971475&single=true&output=csv`,
+
+  'North East Santa Ana Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1664904684&single=true&output=csv`,
+
+  'North Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=573023989&single=true&output=csv`,
+
+  'Orange Little League':
+    `${GOOGLE_SHEET_BASE}?gid=384023617&single=true&output=csv`,
+
+  'Santiago Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1488190812&single=true&output=csv`,
+
+  'South Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1759850451&single=true&output=csv`,
+
+  'Tustin Eastern Little League':
+    `${GOOGLE_SHEET_BASE}?gid=805479841&single=true&output=csv`,
+
+  'Tustin Western Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1468114629&single=true&output=csv`,
+
+  'Villa Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=813982111&single=true&output=csv`,
+};
 
 type Game = {
   date: string;
@@ -31,8 +69,27 @@ export default function TeamScheduleScreen() {
 
   useEffect(() => {
     const loadSchedule = async () => {
+      setLoading(true);
+      setGames([]);
+
+      const scheduleUrl = name
+        ? LEAGUE_SCHEDULE_URLS[name]
+        : undefined;
+
+      if (!scheduleUrl) {
+        setLoading(false);
+        return;
+      }
+
       try {
-        const response = await fetch(VILLA_PARK_SCHEDULE_URL);
+        const response = await fetch(scheduleUrl);
+
+        if (!response.ok) {
+          throw new Error(
+            `Schedule request failed: ${response.status}`
+          );
+        }
+
         const csvText = await response.text();
 
         const rows = csvText.trim().split('\n').slice(1);
@@ -42,15 +99,24 @@ export default function TeamScheduleScreen() {
             const columns = row.split(',');
 
             return {
-              date: columns[0]?.trim() || '',
-              time: columns[1]?.trim() || '',
-              division: columns[2]?.trim() || '',
-              away: columns[3]?.trim() || '',
-              home: columns[4]?.trim() || '',
-              field: columns[5]?.trim() || '',
-              awayScore: columns[6]?.trim() || '',
-              homeScore: columns[7]?.trim() || '',
-              status: columns[8]?.trim() || '',
+              date:
+                columns[0]?.trim().replace(/^"|"$/g, '') || '',
+              time:
+                columns[1]?.trim().replace(/^"|"$/g, '') || '',
+              division:
+                columns[2]?.trim().replace(/^"|"$/g, '') || '',
+              away:
+                columns[4]?.trim().replace(/^"|"$/g, '') || '',
+              home:
+                columns[3]?.trim().replace(/^"|"$/g, '') || '',
+              field:
+                columns[5]?.trim().replace(/^"|"$/g, '') || '',
+              awayScore:
+                columns[6]?.trim().replace(/^"|"$/g, '') || '',
+              homeScore:
+                columns[7]?.trim().replace(/^"|"$/g, '') || '',
+              status:
+                columns[8]?.trim().replace(/^"|"$/g, '') || '',
             };
           })
           .filter(
@@ -71,7 +137,7 @@ export default function TeamScheduleScreen() {
     };
 
     loadSchedule();
-  }, [team, division]);
+  }, [name, team, division]);
 
   return (
     <ScrollView style={styles.container}>
@@ -86,7 +152,10 @@ export default function TeamScheduleScreen() {
         <Text style={styles.backButton}>← Back</Text>
       </TouchableOpacity>
 
-      <Text style={styles.title}>{division} {team}</Text>
+      <Text style={styles.title}>
+        {division} {team}
+      </Text>
+
       <Text style={styles.subtitle}>Team Schedule</Text>
 
       {loading ? (
@@ -96,11 +165,14 @@ export default function TeamScheduleScreen() {
       ) : games.length > 0 ? (
         games.map((game, index) => (
           <View key={index} style={styles.card}>
-            <Text style={styles.division}>{game.division}</Text>
+            <Text style={styles.division}>
+              {game.division}
+            </Text>
 
             {game.status === 'Final' ? (
               <Text style={styles.score}>
-                {game.away} {game.awayScore} - {game.homeScore} {game.home}
+                {game.away} {game.awayScore} -{' '}
+                {game.homeScore} {game.home}
               </Text>
             ) : (
               <Text style={styles.matchup}>
@@ -112,7 +184,9 @@ export default function TeamScheduleScreen() {
               {game.date} • {game.time}
             </Text>
 
-            <Text style={styles.field}>{game.field}</Text>
+            <Text style={styles.field}>
+              {game.field}
+            </Text>
           </View>
         ))
       ) : (

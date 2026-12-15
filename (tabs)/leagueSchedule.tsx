@@ -1,15 +1,49 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
   ScrollView,
+  StyleSheet,
+  Text,
   TouchableOpacity,
+  View,
 } from 'react-native';
 
-const VILLA_PARK_SCHEDULE_URL =
-  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTldb_YdOdt9VxKl96n2qS9N0xnFPF8VwBYPUrsGGnNituw1xtYQ4SbSsGPFkmmvFsUHuhkK5LdD5XT/pub?output=csv';
+const GOOGLE_SHEET_BASE =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vTaPH-bLYPTAjNOpGgOdwmE8jqvJNr_6BXmu21Jb_Dua5-hyoq_y98wk9DMxW4skLuQMiqFWSMivg4G/pub';
+
+const LEAGUE_SCHEDULE_URLS: Record<string, string> = {
+  'Anaheim Hills Little League':
+    `${GOOGLE_SHEET_BASE}?gid=0&single=true&output=csv`,
+
+  'Memorial Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1400971475&single=true&output=csv`,
+
+  'North East Santa Ana Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1664904684&single=true&output=csv`,
+
+  'North Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=573023989&single=true&output=csv`,
+
+  'Orange Little League':
+    `${GOOGLE_SHEET_BASE}?gid=384023617&single=true&output=csv`,
+
+  'Santiago Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1488190812&single=true&output=csv`,
+
+  'South Sunrise Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1759850451&single=true&output=csv`,
+
+  'Tustin Eastern Little League':
+    `${GOOGLE_SHEET_BASE}?gid=805479841&single=true&output=csv`,
+
+  'Tustin Western Little League':
+    `${GOOGLE_SHEET_BASE}?gid=1468114629&single=true&output=csv`,
+
+  'Villa Park Little League':
+    `${GOOGLE_SHEET_BASE}?gid=813982111&single=true&output=csv`,
+};
+
+
 
 type Game = {
   date: string;
@@ -33,6 +67,7 @@ function parseDate(dateText: string) {
   if (numericMatch) {
     const month = Number(numericMatch[1]) - 1;
     const day = Number(numericMatch[2]);
+
     let year = numericMatch[3]
       ? Number(numericMatch[3])
       : new Date().getFullYear();
@@ -49,6 +84,7 @@ function parseDate(dateText: string) {
 
 function parseTime(timeText: string) {
   const parsed = new Date(`1/1/2026 ${timeText}`);
+
   return isNaN(parsed.getTime()) ? 0 : parsed.getTime();
 }
 
@@ -63,18 +99,29 @@ export default function LeagueScheduleScreen() {
   const [loading, setLoading] = useState(true);
   const [selectedDivision, setSelectedDivision] = useState('All');
 
-  const isVillaPark = name === 'Villa Park Little League';
+  const scheduleUrl = name ? LEAGUE_SCHEDULE_URLS[name] : undefined;
 
   useEffect(() => {
     const loadSchedule = async () => {
-      if (!isVillaPark) {
-        setGames([]);
+      setLoading(true);
+      setGames([]);
+      setSelectedDivision('All');
+
+      if (!scheduleUrl) {
+        console.log('No schedule URL found for league:', name);
         setLoading(false);
         return;
       }
 
       try {
-        const response = await fetch(VILLA_PARK_SCHEDULE_URL);
+        const response = await fetch(scheduleUrl);
+
+        if (!response.ok) {
+          throw new Error(
+            `Schedule request failed with status ${response.status}`
+          );
+        }
+
         const csvText = await response.text();
 
         const rows = csvText.trim().split('\n').slice(1);
@@ -84,15 +131,18 @@ export default function LeagueScheduleScreen() {
             const columns = row.split(',');
 
             return {
-              date: columns[0]?.trim() || '',
-              time: columns[1]?.trim() || '',
-              division: columns[2]?.trim() || '',
-              away: columns[3]?.trim() || '',
-              home: columns[4]?.trim() || '',
-              field: columns[5]?.trim() || '',
-              awayScore: columns[6]?.trim() || '',
-              homeScore: columns[7]?.trim() || '',
-              status: columns[8]?.trim() || '',
+              date: columns[0]?.trim().replace(/^"|"$/g, '') || '',
+              time: columns[1]?.trim().replace(/^"|"$/g, '') || '',
+              division: columns[2]?.trim().replace(/^"|"$/g, '') || '',
+              away: columns[4]?.trim().replace(/^"|"$/g, '') || '',
+              home: columns[3]?.trim().replace(/^"|"$/g, '') || '',
+              field: columns[5]?.trim().replace(/^"|"$/g, '') || '',
+              awayScore:
+                columns[6]?.trim().replace(/^"|"$/g, '') || '',
+              homeScore:
+                columns[7]?.trim().replace(/^"|"$/g, '') || '',
+              status:
+                columns[8]?.trim().replace(/^"|"$/g, '') || '',
             };
           })
           .filter((game) => game.date && game.away && game.home)
@@ -108,28 +158,48 @@ export default function LeagueScheduleScreen() {
         setGames(parsedGames);
       } catch (error) {
         console.log('Schedule load error:', error);
+        setGames([]);
       } finally {
         setLoading(false);
       }
     };
 
     loadSchedule();
-  }, [isVillaPark]);
+  }, [scheduleUrl, name]);
 
-  const divisionOrder = [
+  const preferredDivisionOrder = [
     'All',
+    'Juniors',
+    'Intermediate',
     'Majors',
     'AAA',
     'AA',
     'Single A',
     'Coach Pitch',
     'TBall',
+    'T-Ball',
   ];
 
-  const divisions = divisionOrder.filter(
-    (division) =>
-      division === 'All' || games.some((game) => game.division === division)
-  );
+  const divisions = useMemo(() => {
+    const scheduleDivisions = Array.from(
+      new Set(
+        games
+          .map((game) => game.division)
+          .filter((division) => division.length > 0)
+      )
+    );
+
+    const ordered = preferredDivisionOrder.filter(
+      (division) =>
+        division === 'All' || scheduleDivisions.includes(division)
+    );
+
+    const additional = scheduleDivisions
+      .filter((division) => !preferredDivisionOrder.includes(division))
+      .sort();
+
+    return [...ordered, ...additional];
+  }, [games]);
 
   const filteredGames =
     selectedDivision === 'All'
@@ -138,8 +208,12 @@ export default function LeagueScheduleScreen() {
 
   const groupedGames = useMemo(() => {
     const grouped = filteredGames.reduce((acc, game) => {
-      if (!acc[game.date]) acc[game.date] = [];
+      if (!acc[game.date]) {
+        acc[game.date] = [];
+      }
+
       acc[game.date].push(game);
+
       return acc;
     }, {} as Record<string, Game[]>);
 
@@ -161,10 +235,12 @@ export default function LeagueScheduleScreen() {
 
   const scrollToToday = () => {
     const today = new Date();
+
     today.setHours(0, 0, 0, 0);
 
     const targetGroup = groupedGames.find((group) => {
       const groupDate = new Date(group.dateValue);
+
       groupDate.setHours(0, 0, 0, 0);
 
       return groupDate.getTime() >= today.getTime();
@@ -184,6 +260,7 @@ export default function LeagueScheduleScreen() {
 
   const changeDivision = (division: string) => {
     setSelectedDivision(division);
+
     setTimeout(() => {
       scrollRef.current?.scrollTo({
         y: 0,
@@ -207,14 +284,20 @@ export default function LeagueScheduleScreen() {
 
       <Text style={styles.title}>{name} Schedule</Text>
 
-      {isVillaPark && (
+      {games.length > 0 && (
         <>
           <View style={styles.jumpRow}>
-            <TouchableOpacity style={styles.jumpButton} onPress={scrollToToday}>
+            <TouchableOpacity
+              style={styles.jumpButton}
+              onPress={scrollToToday}
+            >
               <Text style={styles.jumpButtonText}>Today</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.jumpButton} onPress={scrollToTop}>
+            <TouchableOpacity
+              style={styles.jumpButton}
+              onPress={scrollToTop}
+            >
               <Text style={styles.jumpButtonText}>Top</Text>
             </TouchableOpacity>
           </View>
@@ -230,14 +313,16 @@ export default function LeagueScheduleScreen() {
                 key={division}
                 style={[
                   styles.filterButton,
-                  selectedDivision === division && styles.filterButtonActive,
+                  selectedDivision === division &&
+                    styles.filterButtonActive,
                 ]}
                 onPress={() => changeDivision(division)}
               >
                 <Text
                   style={[
                     styles.filterText,
-                    selectedDivision === division && styles.filterTextActive,
+                    selectedDivision === division &&
+                      styles.filterTextActive,
                   ]}
                 >
                   {division}
@@ -248,32 +333,40 @@ export default function LeagueScheduleScreen() {
         </>
       )}
 
-      <ScrollView ref={scrollRef} style={styles.scheduleScroll}>
+      <ScrollView
+        ref={scrollRef}
+        style={styles.scheduleScroll}
+      >
         {loading ? (
           <View style={styles.card}>
             <Text>Loading schedule...</Text>
           </View>
-        ) : isVillaPark && groupedGames.length > 0 ? (
+        ) : groupedGames.length > 0 ? (
           groupedGames.map((group) => (
             <View
               key={group.date}
               onLayout={(event) => {
-                datePositions.current[group.date] = event.nativeEvent.layout.y;
+                datePositions.current[group.date] =
+                  event.nativeEvent.layout.y;
               }}
             >
-              <Text style={styles.dateHeader}>{group.date}</Text>
+              <Text style={styles.dateHeader}>
+                {group.date}
+              </Text>
 
               {group.games.map((game, index) => (
                 <View
                   key={`${game.date}-${game.time}-${game.away}-${game.home}-${index}`}
                   style={styles.card}
                 >
-                  <Text style={styles.division}>{game.division}</Text>
+                  <Text style={styles.division}>
+                    {game.division}
+                  </Text>
 
-                  {game.status === 'Final' ? (
+                  {game.status?.toLowerCase() === 'final' ? (
                     <Text style={styles.score}>
-                      {game.away} {game.awayScore} - {game.homeScore}{' '}
-                      {game.home}
+                      {game.away} {game.awayScore} -{' '}
+                      {game.homeScore} {game.home}
                     </Text>
                   ) : (
                     <Text style={styles.matchup}>
@@ -281,8 +374,13 @@ export default function LeagueScheduleScreen() {
                     </Text>
                   )}
 
-                  <Text style={styles.details}>{game.time}</Text>
-                  <Text style={styles.field}>{game.field}</Text>
+                  <Text style={styles.details}>
+                    {game.time}
+                  </Text>
+
+                  <Text style={styles.field}>
+                    {game.field}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -303,41 +401,49 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: '#ffffff',
   },
+
   backButton: {
     fontSize: 16,
     fontWeight: 'bold',
     marginBottom: 14,
     color: '#0a2a66',
   },
+
   title: {
     fontSize: 24,
     fontWeight: 'bold',
     marginBottom: 14,
   },
+
   jumpRow: {
     flexDirection: 'row',
     marginBottom: 14,
     gap: 8,
   },
+
   jumpButton: {
     backgroundColor: '#0a2a66',
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 22,
   },
+
   jumpButtonText: {
     color: '#ffffff',
     fontWeight: 'bold',
     fontSize: 16,
   },
+
   filterScroll: {
     maxHeight: 52,
     marginBottom: 14,
   },
+
   filterContent: {
     alignItems: 'center',
     paddingRight: 20,
   },
+
   filterButton: {
     backgroundColor: '#f2f2f2',
     paddingVertical: 10,
@@ -346,20 +452,25 @@ const styles = StyleSheet.create({
     marginRight: 10,
     minHeight: 42,
   },
+
   filterButtonActive: {
     backgroundColor: '#0a2a66',
   },
+
   filterText: {
     fontWeight: 'bold',
     color: '#333',
     fontSize: 15,
   },
+
   filterTextActive: {
     color: '#ffffff',
   },
+
   scheduleScroll: {
     flex: 1,
   },
+
   dateHeader: {
     fontSize: 18,
     fontWeight: 'bold',
@@ -367,29 +478,35 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     color: '#0a2a66',
   },
+
   card: {
     backgroundColor: '#f2f2f2',
     padding: 16,
     borderRadius: 12,
     marginBottom: 12,
   },
+
   division: {
     fontWeight: 'bold',
     color: '#0a2a66',
     marginBottom: 4,
   },
+
   matchup: {
     fontSize: 18,
     fontWeight: 'bold',
   },
+
   score: {
     fontSize: 18,
     fontWeight: 'bold',
   },
+
   details: {
     marginTop: 6,
     color: '#555',
   },
+
   field: {
     marginTop: 4,
     color: '#777',
